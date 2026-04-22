@@ -1,0 +1,6 @@
+{
+  "name": "VoxGen - AI Text to Voice",
+  "description": "Convert text to high-quality speech using Gemini AI. Choose from multiple voices and customize your audio experience.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
