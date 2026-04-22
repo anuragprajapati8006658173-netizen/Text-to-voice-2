@@ -71,11 +71,14 @@ interface VoicePreset {
 }
 
 const VOICES = [
-  { id: 'Kore', name: 'Kore (Balanced)', description: 'Clear and professional' },
-  { id: 'Puck', name: 'Puck (Youthful)', description: 'Energetic and bright' },
-  { id: 'Charon', name: 'Charon (Deep)', description: 'Authoritative and warm' },
-  { id: 'Fenrir', name: 'Fenrir (Rugged)', description: 'Strong and textured' },
-  { id: 'Zephyr', name: 'Zephyr (Soft)', description: 'Gentle and calm' },
+  { id: 'Kore', name: 'Kore (Female - Balanced)', description: 'Clear and professional' },
+  { id: 'Zephyr', name: 'Zephyr (Female - Soft)', description: 'Gentle and calm' },
+  { id: 'Puck', name: 'Puck (Male - Youthful)', description: 'Energetic and bright' },
+  { id: 'Charon', name: 'Charon (Male - Deep)', description: 'Authoritative and warm' },
+  { id: 'Fenrir', name: 'Fenrir (Male - Rugged)', description: 'Strong and textured' },
+  { id: 'Aoede', name: 'Shorts Pro (Male)', description: 'Clear, soft, and trendy male voice' },
+  { id: 'Kore_Shorts', name: 'Shorts Pro (Female)', description: 'Soft, clear, and engaging female voice' },
+  { id: 'Icarus', name: 'Studio Mic (Male - Pro)', description: 'Thick, intimate voice optimized for high-end mics' },
 ];
 
 const EMOTIONS = [
@@ -91,6 +94,7 @@ const EMOTIONS = [
   { id: 'sarcastic', name: 'Savage Sarcasm', description: 'Exaggerated drawls, mocking pitch shifts, arrogant undertone' },
   { id: 'confident', name: 'Heroic Announcement', description: 'Bold resonance, firm endings, powerful and inspiring' },
   { id: 'scary', name: 'Horror/Dark', description: 'Husky, low pitch, slow and menacing, chilling texture' },
+  { id: 'yt_shorts', name: 'Viral Shorts Creator', description: 'Punchy, high-energy, fast-paced with exciting inflections for Shorts/Reels' },
 ];
 
 const LANGUAGES = [
@@ -205,7 +209,22 @@ const ALL_CELEBRITIES = Object.values(CELEBRITY_CATEGORIES).flat();
 
 // --- Audio Helper ---
 
-function playPCM(base64Data: string, speed: number = 1.0, sampleRate: number = 24000) {
+interface EQSettings {
+  bass: number;
+  mid: number;
+  treble: number;
+}
+
+const EQ_PRESETS: Record<string, EQSettings> = {
+  flat: { bass: 0, mid: 0, treble: 0 },
+  podcast: { bass: 8, mid: 2, treble: 4 },
+  radio: { bass: 2, mid: 10, treble: 2 },
+  cinema: { bass: 12, mid: -2, treble: 6 },
+  crisp: { bass: -2, mid: 2, treble: 12 },
+  sm7b: { bass: 14, mid: 3, treble: 5 }, // High-end YouTuber Mic simulation
+};
+
+function playPCM(base64Data: string, speed: number = 1.0, eqPreset: string = 'flat', sampleRate: number = 24000) {
   const binaryString = window.atob(base64Data);
   const len = binaryString.length;
   const bytes = new Uint8Array(len);
@@ -227,12 +246,46 @@ function playPCM(base64Data: string, speed: number = 1.0, sampleRate: number = 2
 
   const source = audioCtx.createBufferSource();
   source.buffer = buffer;
-  
-  // NATIVE SPEED CONTROL
-  // This ensures the custom speed setting is applied during playback
   source.playbackRate.value = speed;
   
-  source.connect(audioCtx.destination);
+  // --- STUDIO VOCAL CHAIN (YouTuber Mic Simulation) ---
+  const preset = EQ_PRESETS[eqPreset] || EQ_PRESETS.flat;
+  
+  // 1. DYNAMICS COMPRESSOR (The "Pro" Sound)
+  // This evens out the voice and makes it sound "thick" like a professional master
+  const compressor = audioCtx.createDynamicsCompressor();
+  compressor.threshold.setValueAtTime(-24, audioCtx.currentTime);
+  compressor.knee.setValueAtTime(40, audioCtx.currentTime);
+  compressor.ratio.setValueAtTime(12, audioCtx.currentTime);
+  compressor.attack.setValueAtTime(0, audioCtx.currentTime);
+  compressor.release.setValueAtTime(0.25, audioCtx.currentTime);
+
+  // 2. PROXIMITY EQ (Low Shelf - Bass)
+  const bassFilter = audioCtx.createBiquadFilter();
+  bassFilter.type = 'lowshelf';
+  bassFilter.frequency.value = 150;
+  bassFilter.gain.value = preset.bass;
+
+  // 3. VOCAL CLARITY (Peaking - Mids)
+  const midFilter = audioCtx.createBiquadFilter();
+  midFilter.type = 'peaking';
+  midFilter.frequency.value = 1000;
+  midFilter.Q.value = 1.2;
+  midFilter.gain.value = preset.mid;
+
+  // 4. AIR & SILK (High Shelf - Treble)
+  const trebleFilter = audioCtx.createBiquadFilter();
+  trebleFilter.type = 'highshelf';
+  trebleFilter.frequency.value = 4500;
+  trebleFilter.gain.value = preset.treble;
+
+  // Connection chain: Source -> Compressor -> Bass -> Mid -> Treble -> Output
+  source.connect(compressor);
+  compressor.connect(bassFilter);
+  bassFilter.connect(midFilter);
+  midFilter.connect(trebleFilter);
+  trebleFilter.connect(audioCtx.destination);
+  
   source.start();
   
   return { source, audioCtx };
@@ -260,6 +313,8 @@ export default function App() {
   const [isCloning, setIsCloning] = useState(false);
   const [generationType, setGenerationType] = useState<'standard' | 'cloned'>('standard');
   const [selectedClonedVoiceId, setSelectedClonedVoiceId] = useState<string>('');
+  const [eqPreset, setEqPreset] = useState('flat');
+  const [isOptimizing, setIsOptimizing] = useState(false);
 
   // Presets State
   const [presets, setPresets] = useState<VoicePreset[]>([]);
@@ -467,13 +522,20 @@ export default function App() {
       
       // Load celebrity-specific neural instructions
       const blueprint = CELEBRITY_BLUEPRINTS[celebrity] || CELEBRITY_BLUEPRINTS["none"];
-      const useBaseVoice = celebrity !== 'none' ? blueprint.voice : selectedVoice;
+      
+      // Determine base voice and map custom IDs to valid prebuilt ones
+      let useBaseVoice = celebrity !== 'none' ? blueprint.voice : selectedVoice;
+      
+      // Internal Voice Mapping for custom profiles
+      if (useBaseVoice === 'Aoede') useBaseVoice = 'Puck'; // Map Shorts Male to Puck
+      if (useBaseVoice === 'Kore_Shorts') useBaseVoice = 'Kore'; // Map Shorts Female to Kore
+      if (useBaseVoice === 'Icarus') useBaseVoice = 'Charon'; // Map Studio Mic to Charon for depth
       
       // Detailed Emotional Blueprint for YouTube optimization
       const emoData = EMOTIONS.find(e => e.id === emotion) || EMOTIONS[0];
       const emotionInstruction = emotion === 'neutral' 
-        ? '[STYLE: Professional neutral narrator. Maintain steady pace and clear diction.] ' 
-        : `[ACTING DIRECTIVE: You are a professional ${emoData.name}. ${emoData.description}. DO NOT BE ROBOTIC. Add natural human-like inflections, audible breaths where appropriate, and vary your emotional weight based on the text. TOTAL IMMERSION.] `;
+        ? '[STYLE: Professional neutral narrator. Maintain steady pace and clear diction. Add faint audible breaths between sentences.] ' 
+        : `[ACTING DIRECTIVE: You are a professional ${emoData.name}. ${emoData.description}. DO NOT BE ROBOTIC. Add natural human-like inflections, audible breaths at punctuation marks, and vary your emotional weight based on the text. TOTAL IMMERSION.] `;
 
       // EXTREMELY AGGRESSIVE PERSONA PROMPT
       // We explicitly tell the AI to IDENTIFY as the person to shift neutral tones
@@ -521,9 +583,18 @@ export default function App() {
       } else {
         throw new Error("No audio data received from API");
       }
-    } catch (error) {
+    } catch (error: any) {
       console.error("Speech generation failed", error);
-      toast.error("Failed to generate speech. Please try again.");
+      
+      // Smart Quota/Rate Limit detection
+      if (error?.message?.includes('429') || error?.status === 429 || JSON.stringify(error).includes('RESOURCE_EXHAUSTED')) {
+        toast.error("Quota Exceeded (Limit Khatam)", {
+          description: "Aapne aaj ki free limit cross kar li hai. Kripya 1-2 minute baad dobara koshish karein ya billing check karein.",
+          duration: 6000,
+        });
+      } else {
+        toast.error("Failed to generate speech. Please try again.");
+      }
     } finally {
       setIsGenerating(false);
     }
@@ -533,14 +604,40 @@ export default function App() {
     stopPlayback();
     setIsPlaying(clip.id);
     
-    // Pass speed to playPCM to ensure playback rate matches user settings
-    const { source, audioCtx } = playPCM(clip.audioData, clip.speed);
+    // Pass speed and eqPreset to playPCM to ensure playback matches user settings
+    const { source, audioCtx } = playPCM(clip.audioData, clip.speed, eqPreset);
     audioRef.current = { source, audioCtx };
     
     source.onended = () => {
       setIsPlaying(null);
       audioRef.current = null;
     };
+  };
+
+  const optimizeScript = async () => {
+    if (!text.trim()) return;
+    setIsOptimizing(true);
+    try {
+      const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+      // Using a standard text model for script optimization
+      const model = ai.getGenerativeModel({ model: "gemini-1.5-flash" });
+      
+      const prompt = `Act as a professional YouTube script editor. Rewrite the following text to sound 100% natural when spoken by an AI. 
+      - Add ellipses (...) for natural pauses.
+      - Use punctuation to control rhythm.
+      - Ensure it fits the "${emotion}" mood.
+      - Return ONLY the rewritten text, no commentary.
+      Text: "${text}"`;
+      
+      const result = await model.generateContent(prompt);
+      const optimizedText = result.response.text().replace(/"/g, '').trim();
+      setText(optimizedText);
+      toast.success("Script optimized for neural synthesis!");
+    } catch (e) {
+      toast.error("Optimization failed.");
+    } finally {
+      setIsOptimizing(false);
+    }
   };
 
   const deleteClip = (id: string) => {
@@ -671,11 +768,30 @@ export default function App() {
                   </CardHeader>
                   <CardContent className="space-y-6">
                     <div className="space-y-2">
-                      <Label htmlFor="text-input" className="text-xs font-mono text-[#8e9299] uppercase">Source Text</Label>
+                        <div className="flex justify-between items-center">
+                          <Label htmlFor="text-input" className="text-xs font-mono text-[#8e9299] uppercase">Source Text</Label>
+                          <div className="flex gap-4">
+                            <button 
+                              onClick={optimizeScript}
+                              disabled={isOptimizing || !text.trim()}
+                              className="text-[10px] font-mono text-[#ff4e00] hover:text-[#ff4e00]/80 transition-colors flex items-center gap-1 uppercase tracking-tighter disabled:opacity-50"
+                            >
+                              {isOptimizing ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCcw className="w-3 h-3" />}
+                              Neural Optimization
+                            </button>
+                            <button 
+                              onClick={() => setText('')}
+                              className="text-[10px] font-mono text-[#8e9299] hover:text-[#ff4e00] transition-colors flex items-center gap-1 uppercase tracking-tighter"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              Clear Text
+                            </button>
+                          </div>
+                        </div>
                       <Textarea
                         id="text-input"
                         placeholder="Enter text to synthesize..."
-                        className="min-h-[240px] bg-[#0a0a0a] border-[#2a2a2a] text-lg leading-relaxed focus-visible:ring-[#ff4e00] resize-none"
+                        className="min-h-[240px] bg-[#0a0a0a] border-[#2a2a2a] text-white text-lg leading-relaxed focus-visible:ring-[#ff4e00] resize-none"
                         value={text}
                         onChange={(e) => setText(e.target.value)}
                       />
@@ -688,7 +804,7 @@ export default function App() {
                           <div className="flex gap-2">
                             <Input 
                               placeholder="Preset name..." 
-                              className="h-7 text-[10px] w-32 bg-[#0a0a0a] border-[#2a2a2a] focus-visible:ring-[#ff4e00]"
+                              className="h-7 text-[10px] w-32 bg-[#0a0a0a] border-[#2a2a2a] text-white focus-visible:ring-[#ff4e00]"
                               value={newPresetName}
                               onChange={(e) => setNewPresetName(e.target.value)}
                             />
@@ -799,7 +915,23 @@ export default function App() {
                       </div>
 
                       <div className="space-y-2">
-                        <Label className="text-xs font-mono text-[#8e9299] uppercase">Pitch</Label>
+                        <Label className="text-xs font-mono text-[#8e9299] uppercase">Studio Mastering (EQ)</Label>
+                        <Select value={eqPreset} onValueChange={setEqPreset}>
+                          <SelectTrigger className="bg-[#0a0a0a] border-[#2a2a2a] focus:ring-[#ff4e00]">
+                            <SelectValue placeholder="EQ Preset" />
+                          </SelectTrigger>
+                          <SelectContent className="bg-[#151619] border-[#2a2a2a] text-white">
+                            <SelectItem value="flat" className="focus:bg-[#ff4e00]">Flat (Natural)</SelectItem>
+                            <SelectItem value="sm7b" className="focus:bg-[#ff4e00] border-l-2 border-[#ff4e00]">Studio Mic (Shure SM7B Pro)</SelectItem>
+                            <SelectItem value="podcast" className="focus:bg-[#ff4e00]">Podcast (Warm & Deep)</SelectItem>
+                            <SelectItem value="radio" className="focus:bg-[#ff4e00]">Radio (Mid Punch)</SelectItem>
+                            <SelectItem value="cinema" className="focus:bg-[#ff4e00]">Cinema (Epic Boom)</SelectItem>
+                            <SelectItem value="crisp" className="focus:bg-[#ff4e00]">Crisp (Vocal Clean)</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+
+                      <div className="space-y-2">
                         <Select value={pitch} onValueChange={setPitch}>
                           <SelectTrigger className="bg-[#0a0a0a] border-[#2a2a2a] focus:ring-[#ff4e00]">
                             <SelectValue placeholder="Select pitch" />
@@ -881,7 +1013,7 @@ export default function App() {
                         <Label className="text-xs uppercase font-mono text-[#8e9299]">Voice Name</Label>
                         <Input 
                           placeholder="e.g. My Personal Clone" 
-                          className="bg-[#0a0a0a] border-[#2a2a2a]"
+                          className="bg-[#0a0a0a] border-[#2a2a2a] text-white"
                           value={cloningName}
                           onChange={(e) => setCloningName(e.target.value)}
                         />
@@ -945,10 +1077,19 @@ export default function App() {
                         </Select>
                       </div>
                       <div className="space-y-2">
-                        <Label className="text-xs uppercase font-mono text-[#8e9299]">Script</Label>
+                        <div className="flex justify-between items-center">
+                          <Label className="text-xs uppercase font-mono text-[#8e9299]">Script</Label>
+                          <button 
+                            onClick={() => setText('')}
+                            className="text-[10px] font-mono text-[#8e9299] hover:text-[#ff4e00] transition-colors flex items-center gap-1 uppercase tracking-tighter"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            Clear
+                          </button>
+                        </div>
                         <Textarea 
                           placeholder="Type what you want your clone to say..."
-                          className="bg-[#0a0a0a] border-[#2a2a2a] min-h-[100px]"
+                          className="bg-[#0a0a0a] border-[#2a2a2a] min-h-[100px] text-white"
                           value={text}
                           onChange={(e) => setText(e.target.value)}
                         />
